@@ -11283,6 +11283,7 @@ function calSaveStorage() {
       gcalAutoSync: calState.gcalAutoSync
     }));
   } catch (e) {}
+  if (typeof scheduleAndroidWidgetSync === "function") scheduleAndroidWidgetSync(true, 100);
 }
 function calLoadStorage() {
   try {
@@ -13772,8 +13773,8 @@ function scheduleAndroidWidgetSync(forceReset, delayMs) {
   if (forceReset) __lastWidgetPayloadSig = "";
   clearTimeout(__widgetSyncDebounceTimer);
   __widgetSyncDebounceTimer = setTimeout(() => {
-    if (typeof scheduleAndroidWidgetSync === "function") scheduleAndroidWidgetSync(true, 200);
-  }, typeof delayMs === "number" ? delayMs : 350);
+    androidSyncHomeWidget();
+  }, typeof delayMs === "number" ? delayMs : 120);
 }
 
 function androidSyncHomeWidget() {
@@ -15254,7 +15255,7 @@ function weApplyPreset(presetKey) {
   weSaveState();
   updateSettingsCategorySummaries();
   __lastWidgetPayloadSig = "";
-  if (typeof scheduleAndroidWidgetSync === "function") scheduleAndroidWidgetSync(true, 200);
+  if (typeof androidSyncHomeWidget === "function") androidSyncHomeWidget();
   calShowToast("Tema widget: " + p.presetLabel);
 }
 
@@ -15290,7 +15291,7 @@ function weOnInputChange() {
   weSaveState();
   updateSettingsCategorySummaries();
   __lastWidgetPayloadSig = "";
-  if (typeof scheduleAndroidWidgetSync === "function") scheduleAndroidWidgetSync(true, 200);
+  if (typeof androidSyncHomeWidget === "function") androidSyncHomeWidget();
 }
 
 function weResetStyle() {
@@ -15309,8 +15310,66 @@ function weRenderPreview() {
   const loc = getActiveCoordsAndName();
   const mk = getMarkazNowParts(loc.tz);
   const zonaStr = loc.tz === 7 ? "WIB" : (loc.tz === 8 ? "WITA" : "WIT");
-  const unitLbl = isGlobalWisMode() ? "WIS" : zonaStr;
-  const clockTxt = `${String(mk.hours).padStart(2, "0")}:${String(mk.minutes).padStart(2, "0")}`;
+  const isWis = isGlobalWisMode();
+  const unitLbl = isWis ? "WIS" : zonaStr;
+
+  const bundle = calGetTodayScheduleCached(mk);
+  const sched = bundle.today;
+  const korH = sched.korTotalHours || 0;
+
+  const fmtHHMMPreview = (sec) => {
+    if (isWis) {
+      const wisSec = sec - korH * 3600;
+      const mod12 = 12 * 3600;
+      const sNorm = ((Math.round(wisSec) % mod12) + mod12) % mod12;
+      let h12 = Math.floor(sNorm / 3600);
+      if (h12 === 0) h12 = 12;
+      const m12 = Math.floor((sNorm % 3600) / 60);
+      return `${String(h12).padStart(2, "0")}:${String(m12).padStart(2, "0")}`;
+    }
+    const sNorm = ((Math.round(sec) % 86400) + 86400) % 86400;
+    const hh = Math.floor(sNorm / 3600);
+    const mm = Math.floor((sNorm % 3600) / 60);
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  };
+
+  let clockTxt = `${String(mk.hours).padStart(2, "0")}:${String(mk.minutes).padStart(2, "0")}`;
+  if (isWis) {
+    clockTxt = fmtHHMMPreview(mk.nowSec);
+  }
+
+  const byName = {};
+  (sched.list || []).forEach(it => { byName[it.name] = Math.round(it.sec); });
+  const p5 = [
+    { lbl: "SUBUH", sec: byName["Subuh"] || 0 },
+    { lbl: "DZUHUR", sec: byName["Dzuhur"] || 0 },
+    { lbl: "ASHAR", sec: byName["Ashar"] || 0 },
+    { lbl: "MAGHRIB", sec: byName["Maghrib"] || 0 },
+    { lbl: "ISYA'", sec: byName["Isya'"] || 0 }
+  ];
+
+  let nextHeaderTxt = "";
+  let remSec = 0;
+  let foundNext = false;
+  for (let i = 0; i < p5.length; i++) {
+    if (p5[i].sec > mk.nowSec) {
+      nextHeaderTxt = `MENUJU ${p5[i].lbl} • ${fmtHHMMPreview(p5[i].sec)}`;
+      remSec = p5[i].sec - mk.nowSec;
+      foundNext = true;
+      break;
+    }
+  }
+  if (!foundNext) {
+    const tomByName = {};
+    ((bundle.tomorrow && bundle.tomorrow.list) || []).forEach(it => { tomByName[it.name] = Math.round(it.sec); });
+    const tomSub = tomByName["Subuh"] || p5[0].sec;
+    nextHeaderTxt = `MENUJU SUBUH BESOK • ${fmtHHMMPreview(tomSub)}`;
+    remSec = (86400 - mk.nowSec) + tomSub;
+  }
+  const cdH = Math.floor(remSec / 3600);
+  const cdM = Math.floor((remSec % 3600) / 60);
+  const cdS = remSec % 60;
+  const cdTxt = `-${String(cdH).padStart(2, "0")}:${String(cdM).padStart(2, "0")}:${String(cdS).padStart(2, "0")}`;
 
   const scale = weState.fontScale === "small" ? 0.86 : (weState.fontScale === "large" ? 1.14 : 1.0);
   const szClock = (32 * scale).toFixed(1) + "px";
@@ -15346,7 +15405,7 @@ function weRenderPreview() {
           <span style="font-size:${szClock}; font-weight:900; color:${weState.primaryText}; line-height:1;">${clockTxt}</span>
           <span style="font-size:11px; font-weight:800; color:${weState.accentText};">${unitLbl}</span>
         </div>
-        <div style="font-size:${szSub}; font-weight:800; color:${weState.secondaryText}; margin-top:3px;">MENUJU ASHAR &bull; 14:51 &nbsp;<span style="color:${weState.accentText}; font-size:13px;">-01:24:10</span></div>
+        <div style="font-size:${szSub}; font-weight:800; color:${weState.secondaryText}; margin-top:3px;">${calEscapeHtml(nextHeaderTxt)} &nbsp;<span style="color:${weState.accentText}; font-size:13px;">${cdTxt}</span></div>
       </div>
     `
     : `
@@ -15356,8 +15415,8 @@ function weRenderPreview() {
           <span style="font-size:11px; font-weight:800; color:${weState.accentText};">${unitLbl}</span>
         </div>
         <div style="text-align:right;">
-          <div style="font-size:${szSub}; font-weight:800; color:${weState.secondaryText};">MENUJU ASHAR &bull; 14:51</div>
-          <div style="font-size:${szCd}; font-weight:900; color:${weState.accentText}; line-height:1.1;">-01:24:10</div>
+          <div style="font-size:${szSub}; font-weight:800; color:${weState.secondaryText};">${calEscapeHtml(nextHeaderTxt)}</div>
+          <div style="font-size:${szCd}; font-weight:900; color:${weState.accentText}; line-height:1.1;">${cdTxt}</div>
         </div>
       </div>
     `;
@@ -15375,22 +15434,45 @@ function weRenderPreview() {
     `
     : "";
 
-  const prayer5Html = (weState.prayer5Mode === "show")
+  const showP5InPreview = (weState.prayer5Mode === "show" || weState.prayer5Mode === "auto");
+  const prayer5Html = showP5InPreview
     ? `
       <div style="display:grid; grid-template-columns:repeat(5,1fr); gap:2px; margin-top:6px; padding:5px 4px; border-radius:10px; background:${pillBg}; border:1px solid ${pillBorder}; text-align:center;">
-        <div><div style="font-size:8px; color:${weState.secondaryText}; font-weight:700;">SUBUH</div><div style="font-size:10.5px; color:${weState.primaryText}; font-weight:800;">04:05</div></div>
-        <div><div style="font-size:8px; color:${weState.secondaryText}; font-weight:700;">DZUHUR</div><div style="font-size:10.5px; color:${weState.primaryText}; font-weight:800;">11:36</div></div>
-        <div><div style="font-size:8px; color:${weState.secondaryText}; font-weight:700;">ASHAR</div><div style="font-size:10.5px; color:${weState.primaryText}; font-weight:800;">14:58</div></div>
-        <div><div style="font-size:8px; color:${weState.secondaryText}; font-weight:700;">MAGHRIB</div><div style="font-size:10.5px; color:${weState.primaryText}; font-weight:800;">17:46</div></div>
-        <div><div style="font-size:8px; color:${weState.secondaryText}; font-weight:700;">ISYA'</div><div style="font-size:10.5px; color:${weState.primaryText}; font-weight:800;">18:59</div></div>
+        ${p5.map(item => `<div><div style="font-size:8px; color:${weState.secondaryText}; font-weight:700;">${item.lbl}</div><div style="font-size:10.5px; color:${weState.primaryText}; font-weight:800;">${fmtHHMMPreview(item.sec)}</div></div>`).join("")}
       </div>
     `
     : "";
 
-  const agendaHtml = (weState.agendaMode !== "hide")
+  // Ambil agenda terdekat asli dari kalender
+  const nowHM = `${String(mk.hours).padStart(2, "0")}:${String(mk.minutes).padStart(2, "0")}`;
+  const tomDt = new Date(Date.UTC(mk.year, mk.month - 1, mk.day + 1));
+  const tomIso = calToISO(tomDt.getUTCFullYear(), tomDt.getUTCMonth() + 1, tomDt.getUTCDate());
+  const upcoming = ((typeof calState !== "undefined" && Array.isArray(calState.agendas)) ? calState.agendas : [])
+    .filter(a => a && a.date && (a.date > mk.isoDate || (a.date === mk.isoDate && (a.end || a.start || "23:59") >= nowHM)))
+    .sort((a, b) => (a.date + "|" + (a.start || "00:00")).localeCompare(b.date + "|" + (b.start || "00:00")));
+
+  const hasAgenda = upcoming.length > 0;
+  let agLineText = "Belum ada agenda terdekat";
+  let agTagText = "";
+  if (hasAgenda) {
+    const ag = upcoming[0];
+    const tStr = String(ag.start || "").trim();
+    const ttl = String(ag.title || "").trim();
+    agLineText = tStr ? `Agenda ${tStr} • ${ttl}` : `Agenda • ${ttl}`;
+    if (ag.date === mk.isoDate) agTagText = "Hari Ini";
+    else if (ag.date === tomIso) agTagText = "Besok";
+    else {
+      const ap = ag.date.split("-").map(Number);
+      agTagText = (ap.length === 3 && ap[1] >= 1 && ap[1] <= 12) ? `${ap[2]} ${CAL_MONTHS_SHORT[ap[1] - 1]}` : ag.date;
+    }
+  }
+
+  const showAgInPreview = (weState.agendaMode === "always") || (weState.agendaMode === "if_any" && hasAgenda);
+  const agendaHtml = showAgInPreview
     ? `
       <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-top:6px; padding:5px 8px; border-radius:10px; background:${pillBg}; border:1px solid ${pillBorder}; font-size:${szSub};">
-        <span style="color:${weState.primaryText}; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1;">&#128197; Agenda 08:00 &bull; Kajian Falak</span>
+        <span style="color:${weState.primaryText}; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1;">&#128197; ${calEscapeHtml(agLineText)}</span>
+        ${agTagText ? `<span style="color:${weState.accentText}; font-weight:800; font-size:9.5px; flex-shrink:0;">${calEscapeHtml(agTagText)}</span>` : ""}
         ${weState.showRefresh ? `<span style="width:18px; height:18px; border-radius:50%; background:${pillBg}; border:1px solid ${pillBorder}; color:${weState.accentText}; display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:900; flex-shrink:0;">&#8635;</span>` : ""}
       </div>
     `
